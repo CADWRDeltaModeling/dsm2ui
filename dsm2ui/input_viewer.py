@@ -29,7 +29,7 @@ from dsm2ui.gate_popup import GatePopup
 from dsm2ui.oprule_parse import parse_rules, summarise_ext_flow, summarise_gate
 from dsm2ui.oprule_view import RuleSection
 from dsm2ui.reservoir_popup import ReservoirPopup
-from dsm2ui.xsection_popup import POPUP_WIDTH, XSectionPopup
+from dsm2ui.xsection_popup import POPUP_WIDTH, XSectionPopup, make_collapsible
 
 _GIS_DIR = pathlib.Path(__file__).parent / "dsm2gis"
 _DEFAULT_CHANNEL_GEO = str(_GIS_DIR / "dsm2_channels_centerlines_9_3.geojson")
@@ -821,6 +821,8 @@ def _overlay(obj, **css):
         **(obj.styles or {}), "position": "absolute", "z-index": "10",
         **{k: f"{v}px" for k, v in css.items()},
     }
+    if "xs-popup" in (obj.css_classes or []):
+        make_collapsible(obj)
     return obj
 
 

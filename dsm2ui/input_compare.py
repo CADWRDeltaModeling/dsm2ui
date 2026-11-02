@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Compare tab of the input viewer: channels, nodes, reservoirs and gates that differ between two echo files."""
 import html
+import json
 import math
 
 import numpy as np
@@ -20,8 +21,8 @@ from dsm2ui.gate_diff import diff_gates
 from dsm2ui.gate_diff_popup import GateDiffPopup
 from dsm2ui.input_diff import diff_channels
 from dsm2ui.input_viewer import (
-    _ARROW_SIZE, _ARROW_URL, _BLUE, _CHANNEL_COLOR, _DIFF_COLOR, _DRAG_JS, _GATE_RED_URL,
-    _MOUSE_COORD_JS, _NODE_COLOR, _OUTPUT_SIZE_JS, _PIN_RED_URL, _SIDEBAR_W, _TILES, _ZOOM_JS,
+    _ARROW_SIZE, _ARROW_URL, _BLUE, _CHANNEL_COLOR, _DIFF_COLOR, _DRAG_JS, _FIT_LEFT_JS, _GATE_RED_URL,
+    _MOUSE_COORD_JS, _NODE_COLOR, _OUTPUT_SIZE_JS, _PIN_RED_URL, _SELECT_COLOR, _SIDEBAR_W, _TILES, _ZOOM_JS,
     _add_geojson_only_layers, _arrow_data,
     _build_reservoirs, _card_styles, _geojson_only, _icon_button, _load_boundary_rows, _load_echo, _load_geo,
     _line_coords, _load_gates, _load_network, _load_source_rows, _orient_lines, _overlay, _panel_styles,
@@ -32,6 +33,7 @@ from dsm2ui.output_diff import diff_outputs
 from dsm2ui.reservoir_diff import diff_reservoirs
 from dsm2ui.reservoir_diff_popup import ReservoirDiffPopup
 from dsm2ui.scalar_diff import diff_scalars
+from dsm2ui.xsection_popup import POPUP_WIDTH
 
 # Right-click menu on a highlighted channel, reservoir or gate; reads what is under the cursor from the hover inspection.
 _DIFF_MENU_JS = """
@@ -127,13 +129,26 @@ view.el.addEventListener('mouseleave', () => { tip.style.display = 'none'; setHo
 """
 
 
-# Red reservoir squares grow with the zoom level, like the reservoir icons of the Map tab (10-56 px).
+# Red reservoir squares grow with the zoom level, like the reservoir icons of the Map tab (10-56 px); the
+# highlight box around the selected reservoir grows with them.
 _DIFF_RES_SIZE_JS = """
 let w;
 try { w = p.inner_width; } catch (e) { return; }
 const x = p.x_range;
 if (!w || x.start == null || x.end == null) return;
-rend.glyph.size = Math.min(56, Math.max(10, 14 * Math.pow(home_w / (x.end - x.start), 0.3)));
+const s = Math.min(56, Math.max(10, 14 * Math.pow(home_w / (x.end - x.start), 0.3)));
+rend.glyph.size = s;
+box.glyph.width = {value: s + 12, units: 'screen'};
+box.glyph.height = {value: s + 12, units: 'screen'};
+"""
+
+# Moves the highlight box onto the selected gate's current icon position.
+_DIFF_GATE_SEL_JS = """
+const gd = gsel.data;
+if (gd.i.length) {
+  const gx = src.data.x[gd.i[0]], gy = src.data.y[gd.i[0]];
+  if (gd.x[0] !== gx || gd.y[0] !== gy) gsel.data = {i: gd.i, x: [gx], y: [gy]};
+}
 """
 
 # Red gate icons scale with zoom like the Map tab's (12-40 px wide); channel gates stay a fixed screen distance
@@ -154,7 +169,9 @@ src.data = Object.assign({}, d, {
   x: Array.from(d.nx, (v, i) => v + d.dx[i] * off),
   y: Array.from(d.ny, (v, i) => v + d.dy[i] * off),
 });
-"""
+gline.glyph.width = {value: s + 10, units: 'screen'};
+gline.glyph.height = {value: s * 0.62 + 10, units: 'screen'};
+""" + _DIFF_GATE_SEL_JS
 
 
 def _gate_geometry(gate_diff, echo_file, chans, lines, node_pos):
@@ -458,7 +475,16 @@ def build_compare_view(base_file, scenario_file, channel_geo, node_geo):
         "x", "y", source=diff_res_src, marker="square", size=14, fill_color=_DIFF_COLOR, line_color="white",
         line_width=1,
     )
-    res_size_cb = CustomJS(args=dict(p=p, rend=diff_res_r, home_w=maxx - minx + 2 * padx), code=_DIFF_RES_SIZE_JS)
+    # Highlight boxes (red) for the element whose window is open; the page script sizes and places them on the
+    # zoom-dependent reservoir and gate icons.
+    box_style = dict(fill_color=_SELECT_COLOR, fill_alpha=0.12, line_color=_SELECT_COLOR, line_width=3)
+    sel_res_src = ColumnDataSource({"x": [], "y": []})
+    sel_res_r = p.rect(
+        "x", "y", width=26, height=26, width_units="screen", height_units="screen", source=sel_res_src, **box_style,
+    )
+    res_size_cb = CustomJS(
+        args=dict(p=p, rend=diff_res_r, box=sel_res_r, home_w=maxx - minx + 2 * padx), code=_DIFF_RES_SIZE_JS,
+    )
     for rng in (p.x_range, p.y_range):
         rng.js_on_change("start", res_size_cb)
         rng.js_on_change("end", res_size_cb)
@@ -470,13 +496,20 @@ def build_compare_view(base_file, scenario_file, channel_geo, node_geo):
         source=diff_gate_src,
     )
     diff_gate_hit = p.scatter("x", "y", source=diff_gate_src, marker="square", size=18, fill_alpha=0, line_alpha=0)
+    # The box around the gate whose window is open.
+    no_gate = {"i": [], "x": [], "y": []}
+    sel_gate_src = ColumnDataSource(no_gate)
+    sel_gate_r = p.rect(
+        "x", "y", width=26, height=16, width_units="screen", height_units="screen", source=sel_gate_src, **box_style,
+    )
     gate_size_cb = CustomJS(
         args=dict(
-            p=p, rend=diff_gate_r, hit=diff_gate_hit, src=diff_gate_src,
+            p=p, rend=diff_gate_r, hit=diff_gate_hit, src=diff_gate_src, gsel=sel_gate_src, gline=sel_gate_r,
             home_w=maxx - minx + 2 * padx, home_h=maxy - miny + 2 * pady,
         ),
         code=_DIFF_GATE_SIZE_JS,
     )
+    sel_gate_src.js_on_change("data", CustomJS(args=dict(gsel=sel_gate_src, src=diff_gate_src), code=_DIFF_GATE_SEL_JS))
     for rng in (p.x_range, p.y_range):
         rng.js_on_change("start", gate_size_cb)
         rng.js_on_change("end", gate_size_cb)
@@ -545,6 +578,81 @@ def build_compare_view(base_file, scenario_file, channel_geo, node_geo):
     popups = [popup, res_popup, gate_popup, flow_popup, summary_popup]
     req_src = ColumnDataSource({"kind": [""], "key": [""], "n": [0]})
 
+    # Red rectangle around the other elements whose window is open: a screen-sized box on boundary and source-flow
+    # points, a map-sized box around a channel. Each goes with a zoom to the element, kept clear of the pop-up.
+    no_pt, no_box = {"x": [], "y": [], "w": [], "h": []}, {"left": [], "right": [], "bottom": [], "top": []}
+    sel_pt_src, sel_box_src = ColumnDataSource(no_pt), ColumnDataSource(no_box)
+    p.rect(
+        "x", "y", width="w", height="h", width_units="screen", height_units="screen", source=sel_pt_src, **box_style,
+    )
+    p.quad(left="left", right="right", bottom="bottom", top="top", source=sel_box_src, **box_style)
+    fit_div = Div(text="", visible=False)  # carries the target extent to the browser as JSON
+    fit_div.js_on_change("text", CustomJS(args=dict(p=p, reserve=POPUP_WIDTH + 100), code=_FIT_LEFT_JS))
+    fit_state = {"n": 0}
+
+    def _fit(x0, x1, y0, y1):
+        fit_state["n"] += 1  # nonce so an identical extent still fires a change event
+        fit_div.text = json.dumps([x0, x1, y0, y1, fit_state["n"], None])
+
+    def _clear_mark():
+        sel_pt_src.data, sel_box_src.data = dict(no_pt), dict(no_box)
+        sel_gate_src.data = {k: [] for k in no_gate}
+        sel_res_src.data = {"x": [], "y": []}
+
+    def _mark_point(x, y, half, w=30, h=30):
+        _clear_mark()
+        sel_pt_src.data = {"x": [x], "y": [y], "w": [w], "h": [h]}
+        _fit(x - half, x + half, y - half, y + half)
+
+    def _mark_channel(chan):
+        if chan not in diff_chan_cols["chan"]:
+            return
+        i = diff_chan_cols["chan"].index(chan)
+        xs, ys = diff_chan_cols["xs"][i], diff_chan_cols["ys"][i]
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        size = max(x1 - x0, y1 - y0)
+        m = size * 0.1 + 200
+        _clear_mark()
+        sel_box_src.data = {"left": [x0 - m], "right": [x1 + m], "bottom": [y0 - m], "top": [y1 + m]}
+        pad = max(size, 1500) * 0.5
+        _fit(x0 - pad, x1 + pad, y0 - pad, y1 + pad)
+
+    def _mark_reservoir(name):
+        if name not in diff_res_cols["name"]:
+            return
+        i = diff_res_cols["name"].index(name)
+        x, y = diff_res_cols["x"][i], diff_res_cols["y"][i]
+        xs, ys = [x], [y]
+        for cname, cx, cy in zip(diff_conn_cols["name"], diff_conn_cols["xs"], diff_conn_cols["ys"]):
+            if cname == name:
+                xs += list(cx)
+                ys += list(cy)
+        pad = max(max(xs) - min(xs), max(ys) - min(ys), 3000) * 0.5
+        _clear_mark()
+        sel_res_src.data = {"x": [x], "y": [y]}
+        _fit(min(xs) - pad, max(xs) + pad, min(ys) - pad, max(ys) + pad)
+
+    def _mark_gate(name):
+        names = list(diff_gate_src.data["name"])
+        if name in names:
+            i = names.index(name)
+            _clear_mark()
+            sel_gate_src.data = {"i": [i], "x": [diff_gate_src.data["x"][i]], "y": [diff_gate_src.data["y"][i]]}
+            x, y = diff_gate_src.data["nx"][i], diff_gate_src.data["ny"][i]
+            _fit(x - 3000, x + 3000, y - 3000, y + 3000)
+
+    def _mark_flow(kind, key):
+        if kind == "bc":
+            cols, hits, half = bc_cols, [i for i, n in enumerate(bc_cols["node"]) if str(n) == key], 6000
+        else:
+            cols, half = src_cols, 3000
+            hits = [i for i, (k, n) in enumerate(zip(src_cols["layer"], src_cols["key"])) if k == kind and n == key]
+        if hits:
+            _mark_point(cols["x"][hits[0]], cols["y"][hits[0]], half)
+
+    for pp in popups:
+        pp.panel.param.watch(lambda e: None if e.new else _clear_mark(), "visible")
+
     def _open(window, *args):
         for other in popups:
             if other is not window:
@@ -555,19 +663,23 @@ def build_compare_view(base_file, scenario_file, channel_geo, node_geo):
         kind, key = req_src.data["kind"][0], str(req_src.data["key"][0])
         if kind == "chan":
             _open(popup, diff.detail(int(key)))
+            _mark_channel(int(key))
         elif kind == "res":
             _open(res_popup, res_diff.detail(key))
+            _mark_reservoir(key)
         elif kind == "gate":
             _open(gate_popup, gate_diff, key)
+            _mark_gate(key)
         elif kind in ("bc", "src", "ressrc"):
             _open(flow_popup, kind, key, flow_diff.drawn_at(kind, key))
+            _mark_flow(kind, key)
 
     req_src.on_change("data", _open_request)
     p.context_menu = Menu(items=[])  # suppress Bokeh's default tool menu
     p.js_on_event(MouseMove, CustomJS(
         args=dict(p=p, dsrc=diff_chan_src, rsrc=diff_res_src, gsrc=diff_gate_src, fsrc=diff_bc_src, ssrc=diff_flow_src,
                   osrc=diff_out_hit_src,
-                  bsrc=chan_src, nsrc=node_src, hsrc=hover_src, req=req_src),
+                  bsrc=chan_src, nsrc=node_src, hsrc=hover_src, req=req_src, fit=fit_div),
         code=_DIFF_MENU_JS + _DRAG_JS,
     ))
 
@@ -597,9 +709,9 @@ def build_compare_view(base_file, scenario_file, channel_geo, node_geo):
     diff_layers = _section("DIFF LAYERS", [
         (_checkbox("Changed Channels", diff_chan_r), _swatch("diff_line")),
         (_checkbox("Changed Nodes", diff_node_r), _swatch("diff_circle")),
-        (_checkbox("Changed Reservoirs", diff_res_r), _swatch("diff_square")),
+        (_checkbox("Changed Reservoirs", diff_res_r, sel_res_r), _swatch("diff_square")),
         (_checkbox("Changed Res. Connections", diff_conn_r), _swatch("diff_dashed")),
-        (_checkbox("Changed Gates", diff_gate_r, diff_gate_hit), _swatch("diff_gate")),
+        (_checkbox("Changed Gates", diff_gate_r, diff_gate_hit, sel_gate_r), _swatch("diff_gate")),
         (_checkbox("Changed Boundary Nodes", diff_bc_r, diff_bc_hit), _swatch("diff_triangle")),
         (_checkbox("Changed Source Flow", diff_flow_r, diff_flow_hit), _swatch("diff_dot")),
         (_checkbox("Changed Output Locations", diff_out_r, diff_out_hit), _swatch("diff_pin")),

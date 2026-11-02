@@ -4,7 +4,7 @@ import io
 
 import pandas as pd
 import panel as pn
-from bokeh.models import ColumnDataSource
+from bokeh.models import BasicTicker, ColumnDataSource
 from bokeh.plotting import figure
 
 _BLUE = "#1a73e8"
@@ -21,6 +21,28 @@ HEADER_STYLES = {
     "position": "sticky", "top": "0", "z-index": "5", "background": "white",
     "padding": "12px 0 6px", "border-bottom": "1px solid #e5e7eb",
 }
+
+def make_collapsible(panel):
+    """Add a fold button to a pop-up's header; folding hides everything below the header so the map shows through.
+
+    ``panel`` is a Column whose first child is the header and whose header's first child is the (title, ..., close) Row.
+    """
+    header = panel[0]
+    row = header[0]
+    body = pn.Column(*panel[1:], margin=0)
+    panel[:] = [header, body]
+    row[0].width -= 36  # make room for the fold button
+    fold = pn.widgets.Button(icon="chevron-up", button_type="light", width=36, height=36, margin=0)
+    row.insert(len(row) - 1, fold)
+
+    def _set(collapsed):
+        body.visible = not collapsed
+        fold.icon = "chevron-down" if collapsed else "chevron-up"
+
+    fold.on_click(lambda _: _set(body.visible))
+    panel.param.watch(lambda e: e.new and _set(False), "visible")  # a newly opened pop-up starts expanded
+    return panel
+
 
 _ITEM_CSS = """
 .bk-btn { text-align: left; white-space: pre-line; height: auto; line-height: 1.5; font-size: 12px;
@@ -56,6 +78,9 @@ def _chart(x_label, y_label, width, height):
     )
     p.xaxis.axis_label = x_label
     p.yaxis.axis_label = y_label
+    # Budget ~60 px per x label and ~40 px per y label; the ticker then picks a round interval near that count.
+    p.xaxis.ticker = BasicTicker(desired_num_ticks=max(2, width // 60))
+    p.yaxis.ticker = BasicTicker(desired_num_ticks=max(2, height // 40))
     p.axis.axis_label_text_font_size = "10px"
     p.axis.major_label_text_font_size = "10px"
     p.grid.grid_line_color = "#eeeeee"
