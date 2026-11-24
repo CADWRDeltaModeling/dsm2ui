@@ -746,7 +746,8 @@ def _read_bc_series(echo_file, dss_name, path):
         return df, "cfs", window
 
     # The path's D part is usually blank, so look the record(s) up in the catalog instead.
-    a, b, c, _, e, f = path.split("/")[1:7]
+    # DSS stores path parts in upper case, but echo files may not.
+    a, b, c, _, e, f = path.upper().split("/")[1:7]
     dss_path = _resolve_dss(echo_file, dss_name)
     cat = _dss_catalog(dss_path)
     hits = cat[(cat.A == a) & (cat.B == b) & (cat.C == c) & (cat.E == e) & (cat.F == f)]
