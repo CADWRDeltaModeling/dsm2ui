@@ -87,6 +87,7 @@ _GATE_URL = "data:image/svg+xml;base64," + base64.b64encode(_GATE_SVG.encode()).
 _GATE_RED_URL = "data:image/svg+xml;base64," + base64.b64encode(_GATE_SVG.replace("#2f5fb3", _DIFF_COLOR).encode()).decode()
 
 _RESERVOIR_COLOR = "#1f78b4"
+_WQ_COLOR = "#7f7f7f"
 
 _CONTEXT_MENU_JS = """
 const reg = (window.__dsm2ctx = window.__dsm2ctx || {});
@@ -112,9 +113,10 @@ const addItem = (text, kind, idx) => {
 };
 view.el.addEventListener('contextmenu', (e) => {
   const bi = bsrc.inspected.indices, ni = nsrc.inspected.indices;
-  const gci = gcs.inspected.indices, gri = grs.inspected.indices, rsi = rsrc.inspected.indices;
+  const gci = objmenu ? gcs.inspected.indices : [], gri = objmenu ? grs.inspected.indices : [];
+  const rsi = objmenu ? rsrc.inspected.indices : [];
   // On a node dot only node options are offered, never the channels meeting there; a channel gate offers its channel.
-  const ci = (bi.length || ni.length || gri.length || rsi.length) ? []
+  const ci = (!chanmenu || bi.length || ni.length || gri.length || rsi.length) ? []
     : (gci.length ? [gcs.data.ci[gci[0]]] : src.inspected.indices);
   // BC nodes offered: the one under the cursor plus any at either end of the hovered channel.
   const bcs = new Map();
@@ -127,9 +129,11 @@ view.el.addEventListener('contextmenu', (e) => {
   }
   // Source flow is offered only for the node dot directly under the cursor.
   const under = bi.length ? bsrc.data.node[bi[0]]
-    : (ni.length ? nsrc.data.node[ni[0]] : (gri.length ? grs.data.node[gri[0]] : null));
+    : (ni.length ? nsrc.data.node[ni[0]] : (grs.inspected.indices.length ? grs.data.node[grs.inspected.indices[0]] : null));
   const sfNode = (under != null && srcnodes.includes(under)) ? under : null;
-  if (!ci.length && !bcs.size && sfNode == null && !gci.length && !gri.length && !rsi.length) { hide(); return; }
+  const wqNode = (under != null && wqnodes.includes(under)) ? under : null;
+  const wqbNode = (under != null && wqbnodes.includes(under)) ? under : null;
+  if (!ci.length && !bcs.size && sfNode == null && wqNode == null && wqbNode == null && !gci.length && !gri.length && !rsi.length) { hide(); return; }
   e.preventDefault();
   menu.replaceChildren();
   if (ci.length) addItem('View channel info', 'chan', ci[0]);
@@ -139,6 +143,10 @@ view.el.addEventListener('contextmenu', (e) => {
   if (gri.length) addItem('View hydraulic structure', 'gater', gri[0]);
   for (const [n, k] of bcs) addItem(bcs.size > 1 ? `View BC data (node ${n})` : 'View BC data', 'bc', k);
   if (sfNode != null) addItem('View source flow data', 'src', sfNode);
+  // A node with both a boundary and another input offers each separately.
+  const both = wqNode != null && wqbNode != null;
+  if (wqbNode != null) addItem(both ? 'View water quality data (boundary)' : 'View water quality data', 'wqb', wqbNode);
+  if (wqNode != null) addItem(both ? 'View water quality data (other)' : 'View water quality data', 'wq', wqNode);
   menu.style.left = e.clientX + 'px';
   menu.style.top = e.clientY + 'px';
   menu.style.display = 'block';
@@ -497,11 +505,106 @@ def _add_dx(tables, echo_file):
     tables["CHANNEL"] = channel.assign(DX=dx)
 
 
+# Echo-file tables a qual / GTM echo file lacks, and the tidefile table (under hydro/input) each is read from.
+_TIDEFILE_TABLES = {
+    "CHANNEL": "channel", "GATE": "gate", "RESERVOIR": "reservoir", "RESERVOIR_CONNECTION": "reservoir_connection",
+}
+
+
+def _tidefile_path(tables, echo_file):
+    """Path of the hydro tidefile named in the TIDEFILE table of a qual / GTM echo file, or None."""
+    tidefile = tables.get("TIDEFILE")
+    if tidefile is None or tidefile.empty:
+        return None
+    envvar = tables.get("ENVVAR")
+    env = dict(zip(envvar["NAME"], envvar["VALUE"])) if envvar is not None else {}
+    return _resolve_file(echo_file, str(tidefile["FILE"].iloc[0]), env, "Tidefile")
+
+
+def _tidefile_table(h5, name):
+    """A table of ``hydro/input`` as a DataFrame with upper-case column names and text instead of bytes."""
+    data = h5["hydro/input/" + name][()]
+    cols = {}
+    for col in data.dtype.names:
+        values = data[col]
+        cols[col.upper()] = [v.decode().strip() for v in values] if values.dtype.kind == "S" else values
+    return pd.DataFrame(cols)
+
+
+def _add_tidefile_channels(tables, echo_file):
+    """Give a water quality echo file the CHANNEL, GATE, RESERVOIR and RESERVOIR_CONNECTION tables it lacks.
+
+    Qual and GTM echo files do not list them; they are in ``hydro/input`` of the hydro tidefile the run reads.
+    """
+    if "CHANNEL" in tables:
+        return
+    path = _tidefile_path(tables, echo_file)
+    if path is None:
+        return
+    import h5py
+
+    with h5py.File(path, "r") as h5:
+        for table, name in _TIDEFILE_TABLES.items():
+            if table not in tables and "hydro/input/" + name in h5:
+                tables[table] = _tidefile_table(h5, name)
+
+
+@functools.lru_cache(maxsize=4)
+def _load_wq_boundary_nodes(echo_file):
+    """Return {node: lower-case boundary names} of the water quality boundary nodes.
+
+    These are the hydro boundary flow nodes with sign 1 and the boundary stage nodes (stage rows have no sign),
+    read from the tidefile.
+    """
+    import h5py
+
+    path = _tidefile_path(_load_echo(echo_file), echo_file)
+    if path is None:
+        return {}
+    nodes = {}
+    with h5py.File(path, "r") as h5:
+        if "hydro/input/boundary_flow" in h5:
+            for rec in h5["hydro/input/boundary_flow"][()]:
+                if int(rec["sign"]) == 1:
+                    nodes.setdefault(int(rec["node"]), set()).add(rec["name"].decode().strip().lower())
+        if "hydro/input/boundary_stage" in h5:
+            for rec in h5["hydro/input/boundary_stage"][()]:
+                nodes.setdefault(int(rec["node"]), set()).add(rec["name"].decode().strip().lower())
+    return {n: frozenset(v) for n, v in nodes.items()}
+
+
+def _split_wq_rows(rows, bc_names):
+    """Split the NODE_CONCENTRATION rows of one node into (boundary rows, other rows).
+
+    A row is the boundary input when it has the name of the hydro boundary at the node; at a boundary node
+    where no name matches, all rows count as boundary inputs.
+    """
+    if bc_names is None:
+        return [], rows
+    bc = [r for r in rows if r["name"].lower() in bc_names] or rows
+    return bc, [r for r in rows if r not in bc]
+
+
 @functools.lru_cache(maxsize=4)
 def _load_echo(echo_file):
     tables = load_echo_file(echo_file)
+    _add_tidefile_channels(tables, echo_file)
     _add_dx(tables, echo_file)
     return tables
+
+
+@functools.lru_cache(maxsize=4)
+def _load_node_concentrations(echo_file):
+    """Return {node: [NODE_CONCENTRATION row dicts]}; VARIABLE is the water quality constituent (ec, ...)."""
+    table = _load_echo(echo_file).get("NODE_CONCENTRATION")
+    rows = {}
+    for rec in ([] if table is None else table.to_dict("records")):
+        node = int(rec["NODE_NO"])
+        rows.setdefault(node, []).append({
+            "name": str(rec["NAME"]), "node": node, "kind": str(rec["VARIABLE"]).lower(), "type": str(rec["VARIABLE"]).upper(),
+            "fillin": str(rec["FILLIN"]), "file": str(rec["FILE"]), "path": str(rec["PATH"]),
+        })
+    return rows
 
 
 @functools.lru_cache(maxsize=4)
@@ -734,7 +837,7 @@ def _dss_catalog(dss_path):
 
 
 @functools.lru_cache(maxsize=32)
-def _read_bc_series(echo_file, dss_name, path):
+def _read_bc_series(echo_file, dss_name, path, constant_units="cfs"):
     """Return (full-record DataFrame, units, model run period or None) for a BC / source-flow DSS path."""
     import pyhecdss
 
@@ -743,7 +846,7 @@ def _read_bc_series(echo_file, dss_name, path):
         if window is None:
             raise ValueError("constant input, but the echo file has no run period")
         df = pd.DataFrame({"constant": [float(path)] * 2}, index=pd.DatetimeIndex(list(window)))
-        return df, "cfs", window
+        return df, constant_units, window
 
     # The path's D part is usually blank, so look the record(s) up in the catalog instead.
     # DSS stores path parts in upper case, but echo files may not.
@@ -963,6 +1066,8 @@ def _swatch(kind):
         css = f"width:12px;height:12px;background:{_RESERVOIR_COLOR};margin:0 0 0 3px"
     elif kind == "dashed":
         css = f"width:26px;height:0;border-top:3px dashed {_RESERVOIR_COLOR};margin-top:6px"
+    elif kind == "wq":
+        css = f"width:8px;height:8px;border-radius:50%;background:{_WQ_COLOR};margin:1px 0 0 3px"
     else:
         css = f"width:9px;height:9px;border-radius:50%;border:2px solid {_NODE_COLOR}"
     return pn.pane.HTML(f"<div style='{css}'></div>", margin=(12, 4, 0, 0), width=30)
@@ -1050,8 +1155,21 @@ def _warning_card(messages):
     return card
 
 
-def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file=None):
-    """Build the dashboard template for the channel/node viewer; a scenario file adds the Compare tab."""
+def _wq_info(bc_rows, other_rows):
+    """Hover text (HTML) for the node concentration inputs of one node."""
+    text = ""
+    for title, rows in (("Water quality input (boundary)", bc_rows), ("Water quality input", other_rows)):
+        if rows:
+            lines = "".join(f"<br>&nbsp;&nbsp;{html.escape(r['kind'])} \u2014 {html.escape(r['name'])}" for r in rows)
+            text += f"<br><b>{title}:</b>{lines}"
+    return text
+
+
+def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file=None, water_quality=False):
+    """Build the dashboard template for the channel/node viewer; a scenario file adds the Compare tab.
+
+    ``water_quality`` reads the echo file of a qual (or GTM) run and adds the Node Concentration layer.
+    """
     chans, nodes = _load_network(
         echo_file, channel_geo or _DEFAULT_CHANNEL_GEO, node_geo or _DEFAULT_NODE_GEO
     )
@@ -1125,6 +1243,36 @@ def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file
     # Smaller than the node circle so the channel node stays visible around the triangle.
     node_pos = {n: (x, y) for n, x, y in zip(nodes["id"], nodes.geometry.x, nodes.geometry.y)}
     src_rows = {n: r for n, r in _load_source_rows(echo_file).items() if n in node_pos}
+    wq_rows = {n: r for n, r in _load_node_concentrations(echo_file).items() if n in node_pos} if water_quality else {}
+    wq_bc_names = _load_wq_boundary_nodes(echo_file) if water_quality else {}
+    wq_bc_rows, wq_other_rows = {}, {}
+    for n, rows in wq_rows.items():
+        bc, other = _split_wq_rows(rows, wq_bc_names.get(n))
+        if bc:
+            wq_bc_rows[n] = bc
+        if other:
+            wq_other_rows[n] = other
+    wq_nodes = sorted(wq_rows)
+
+    def _wq_glyph(nodes_, **style):
+        return p.scatter(
+            "x", "y", source=ColumnDataSource({"x": [node_pos[n][0] for n in nodes_], "y": [node_pos[n][1] for n in nodes_]}),
+            **style,
+        )
+
+    # Boundary nodes use the purple triangle of the hydro viewer's boundary nodes; the other nodes are small gray dots
+    # inside the node circles, like the source-flow dots of the hydro viewer. Where a node has both, the dot lies under
+    # the triangle, so hiding the boundary layer still shows the other input.
+    wq_r = _wq_glyph(sorted(wq_other_rows), size=6, fill_color=_WQ_COLOR, line_alpha=0)
+    wq_b_r = _wq_glyph(
+        sorted(wq_bc_rows), marker="triangle", size=6, fill_color=_BOUNDARY_COLOR, line_color=_BOUNDARY_COLOR,
+        line_width=1,
+    )
+    # Ring marking the node whose water quality window is open.
+    wq_sel_src = ColumnDataSource({"x": [], "y": [], "color": []})
+    p.scatter(
+        "x", "y", source=wq_sel_src, size=26, fill_color="color", fill_alpha=0.15, line_color="color", line_width=3,
+    )
 
     def _source_info(node):
         rows = src_rows.get(node)
@@ -1132,6 +1280,9 @@ def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file
             return ""
         n_dicu = sum(r["group"] == "DICU" for r in rows)
         return f"<br><b>Source flow:</b> {n_dicu} DICU, {len(rows) - n_dicu} other"
+
+    def _node_info(node):
+        return _source_info(node) + (_wq_info(wq_bc_rows.get(node), wq_other_rows.get(node)) if node in wq_rows else "")
 
     def _source_dots(group):
         ns = sorted(n for n, rows in src_rows.items() if any(r["group"] == group for r in rows))
@@ -1216,7 +1367,7 @@ def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file
     gate_r_src = ColumnDataSource({
         "x": [node_pos[n][0] for n in res_nodes], "y": [node_pos[n][1] for n in res_nodes],
         "node": res_nodes, "name": [", ".join(n for n, _ in gate_r[k]) for k in res_nodes],
-        "info": [_source_info(n) for n in res_nodes], "url": [_GATE_URL] * len(res_nodes),
+        "info": [_node_info(n) for n in res_nodes], "url": [_GATE_URL] * len(res_nodes),
     })
     # Red glow behind (and outline around) the gate whose window is open, like the selected channel.
     gate_sel_src = ColumnDataSource({"i": [], "k": [], "x": [], "y": []})
@@ -1323,7 +1474,7 @@ def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file
     plain = [(n, x, y) for n, (x, y) in node_pos.items() if n not in bc_rows and n not in gate_r]
     node_hit_src = ColumnDataSource({
         "x": [x for _, x, _ in plain], "y": [y for _, _, y in plain], "node": [n for n, _, _ in plain],
-        "info": [_source_info(n) for n, _, _ in plain],
+        "info": [_node_info(n) for n, _, _ in plain],
     })
     node_hit = p.scatter("x", "y", source=node_hit_src, size=10, fill_alpha=0, line_alpha=0)
     xs_src = ColumnDataSource({"x": [], "y": [], "angle": [], "color": []})
@@ -1345,7 +1496,7 @@ def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file
             args=dict(
                 p=p, src=chan_src, bsrc=bnd_src, nsrc=node_hit_src, hsrc=hover_src, osrc=out_hit_src,
                 gcs=gate_c_src, grs=gate_r_src, rsrc=res_src, cnsrc=conn_src,
-                srcnodes=sorted(src_rows),
+                srcnodes=sorted(src_rows), wqnodes=sorted(wq_other_rows), wqbnodes=sorted(wq_bc_rows), chanmenu=not water_quality, objmenu=not water_quality,
                 req=req_src, fit=fit_div,
             ),
             code=_CONTEXT_MENU_JS + _DRAG_JS,
@@ -1481,6 +1632,14 @@ def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file
     src_panel = _overlay(src_popup.panel, top=16, right=76)
     src_panel.styles = {**src_panel.styles, "z-index": "20"}
 
+    wq_popup = BCPopup(
+        on_close=lambda: setattr(wq_sel_src, "data", {"x": [], "y": [], "color": []}),
+        load_series=lambda row: _read_bc_series(echo_file, row["file"], row["path"], constant_units=""),
+        title="WATER QUALITY", input_label="Node concentration input",
+    )
+    wq_panel = _overlay(wq_popup.panel, top=16, right=76)
+    wq_panel.styles = {**wq_panel.styles, "z-index": "20"}
+
     gate_devices = _load_gate_devices(echo_file)
     gate_popup = GatePopup(
         on_close=lambda: setattr(gate_sel_src, "data", {"i": [], "k": [], "x": [], "y": []}),
@@ -1496,7 +1655,7 @@ def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file
     res_panel = _overlay(res_popup.panel, top=16, right=76)
     res_panel.styles = {**res_panel.styles, "z-index": "20"}
 
-    popups = [popup, bc_popup, src_popup, gate_popup, res_popup]
+    popups = [popup, bc_popup, src_popup, gate_popup, res_popup, wq_popup]
 
     def _close_others(keep):
         for other in popups:
@@ -1525,6 +1684,18 @@ def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file
             res_sel_src.data = {"x": [], "y": []}  # the window may have been showing a reservoir's flows
             src_popup.show(node, src_rows[node])
             half = 3000
+            _fit(x - half, x + half, y - half, y + half)
+            return
+        if kind in ("wq", "wqb"):
+            node = idx  # the request carries the node number itself
+            _close_others(wq_popup)
+            x, y = node_pos[node]
+            boundary = kind == "wqb"
+            wq_sel_src.data = {"x": [x], "y": [y], "color": [_BOUNDARY_COLOR if boundary else _WQ_COLOR]}
+            both = node in wq_bc_rows and node in wq_other_rows
+            place = f"NODE {node} ({'BOUNDARY' if boundary else 'OTHER'})" if both else None
+            wq_popup.show(node, (wq_bc_rows if boundary else wq_other_rows)[node], place=place)
+            half = 6000
             _fit(x - half, x + half, y - half, y + half)
             return
         if kind in ("res", "ressrc"):
@@ -1584,6 +1755,8 @@ def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file
     dicu_cb = pn.widgets.Checkbox(name="Source Flow (DICU)", value=True, margin=(8, 0))
     other_cb = pn.widgets.Checkbox(name="Source Flow (other)", value=True, margin=(8, 0))
     out_cb = pn.widgets.Checkbox(name="Output Locations", value=True, margin=(8, 0))
+    wq_cb = pn.widgets.Checkbox(name="Water Quality (other)", value=True, margin=(8, 0))
+    wq_b_cb = pn.widgets.Checkbox(name="Water Quality (boundary)", value=True, margin=(8, 0))
     gate_cb = pn.widgets.Checkbox(name="Hydraulic Structures", value=True, margin=(8, 0))
     res_cb = pn.widgets.Checkbox(name="Reservoirs", value=True, margin=(8, 0))
     conn_cb = pn.widgets.Checkbox(name="Reservoir Connections", value=True, margin=(8, 0))
@@ -1593,7 +1766,17 @@ def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file
     chan_cb.jslink(glow_inner, value="visible")
     chan_cb.jslink(glow_outer, value="visible")
     node_cb.jslink(node_r, value="visible")
-    node_cb.jslink(node_hit, value="visible")
+    if water_quality:
+        wq_cb.jslink(wq_r, value="visible")
+        wq_b_cb.jslink(wq_b_r, value="visible")
+        # The node tooltip also carries the water quality inputs, so it stays while any of these layers is shown.
+        for cb in (node_cb, wq_cb, wq_b_cb):
+            cb.jscallback(
+                value="hit.visible = nodes.value || wq.value || wqb.value;",
+                args=dict(hit=node_hit, nodes=node_cb, wq=wq_cb, wqb=wq_b_cb),
+            )
+    else:
+        node_cb.jslink(node_hit, value="visible")
     dir_cb.jslink(arrow_r, value="visible")
     bnd_cb.jslink(bnd_r, value="visible")
     bnd_cb.jslink(bnd_hit, value="visible")
@@ -1610,19 +1793,32 @@ def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file
     conn_cb.jslink(conn_r, value="visible")
 
     collapse_btn = pn.widgets.Button(icon="chevron-up", button_type="light", width=36, height=36, margin=0)
-    layers_body = pn.Column(
-        pn.Row(chan_cb, pn.HSpacer(), _swatch("line"), margin=0),
-        pn.Row(node_cb, pn.HSpacer(), _swatch("circle"), margin=0),
-        pn.Row(dir_cb, pn.HSpacer(), _swatch("arrow"), margin=0),
-        pn.Row(gate_cb, pn.HSpacer(), _swatch("gate"), margin=0),
-        pn.Row(res_cb, pn.HSpacer(), _swatch("reservoir"), margin=0),
-        pn.Row(conn_cb, pn.HSpacer(), _swatch("dashed"), margin=0),
-        pn.Row(bnd_cb, pn.HSpacer(), _swatch("triangle"), margin=0),
-        pn.Row(dicu_cb, pn.HSpacer(), _swatch("dicu"), margin=0),
-        pn.Row(other_cb, pn.HSpacer(), _swatch("other"), margin=0),
-        pn.Row(out_cb, pn.HSpacer(), _swatch("pin"), margin=0),
-        margin=0,
-    )
+    if water_quality:
+        layer_rows = [
+            pn.Row(chan_cb, pn.HSpacer(), _swatch("line"), margin=0),
+            pn.Row(node_cb, pn.HSpacer(), _swatch("circle"), margin=0),
+            pn.Row(dir_cb, pn.HSpacer(), _swatch("arrow"), margin=0),
+            pn.Row(gate_cb, pn.HSpacer(), _swatch("gate"), margin=0),
+            pn.Row(res_cb, pn.HSpacer(), _swatch("reservoir"), margin=0),
+            pn.Row(conn_cb, pn.HSpacer(), _swatch("dashed"), margin=0),
+            pn.Row(wq_b_cb, pn.HSpacer(), _swatch("triangle"), margin=0),
+            pn.Row(wq_cb, pn.HSpacer(), _swatch("wq"), margin=0),
+            pn.Row(out_cb, pn.HSpacer(), _swatch("pin"), margin=0),
+        ]
+    else:
+        layer_rows = [
+            pn.Row(chan_cb, pn.HSpacer(), _swatch("line"), margin=0),
+            pn.Row(node_cb, pn.HSpacer(), _swatch("circle"), margin=0),
+            pn.Row(dir_cb, pn.HSpacer(), _swatch("arrow"), margin=0),
+            pn.Row(gate_cb, pn.HSpacer(), _swatch("gate"), margin=0),
+            pn.Row(res_cb, pn.HSpacer(), _swatch("reservoir"), margin=0),
+            pn.Row(conn_cb, pn.HSpacer(), _swatch("dashed"), margin=0),
+            pn.Row(bnd_cb, pn.HSpacer(), _swatch("triangle"), margin=0),
+            pn.Row(dicu_cb, pn.HSpacer(), _swatch("dicu"), margin=0),
+            pn.Row(other_cb, pn.HSpacer(), _swatch("other"), margin=0),
+            pn.Row(out_cb, pn.HSpacer(), _swatch("pin"), margin=0),
+        ]
+    layers_body = pn.Column(*layer_rows, margin=0)
 
     def _toggle_layers(_):
         layers_body.visible = not layers_body.visible
@@ -1776,7 +1972,7 @@ def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file
 
     map_area = pn.Column(
         pn.pane.Bokeh(p, sizing_mode="stretch_both", margin=0),
-        info_card, controls, popup_panel, bc_panel, src_panel, gate_panel, res_panel,
+        info_card, controls, popup_panel, bc_panel, src_panel, gate_panel, res_panel, wq_panel,
         _overlay(
             pn.pane.Bokeh(
                 coord_div, width=270,
@@ -1789,6 +1985,17 @@ def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file
     )
     # The map sits to the right of the sidebar, so nothing of it is drawn beneath Layers or Tools.
     main_row = pn.Row(sidebar, map_area, sizing_mode="stretch_both", margin=0)
+    if water_quality:
+        variables = ", ".join(sorted({r["kind"] for rows in wq_rows.values() for r in rows})) or "none found"
+        what, accent, text = f"Visualizing water quality ({html.escape(variables)})", "#00897b", "#004d40"
+    else:
+        what, accent, text = "Visualizing hydro", _BLUE, "#0b3d91"
+    note = pn.pane.HTML(
+        f"<div style='font-size:12px;color:{text};white-space:nowrap'><b>{what}</b>"
+        f" from <i>{html.escape(os.path.basename(echo_file))}</i></div>",
+        margin=0, styles=_card_styles(padding="6px 12px", **{"border-left": f"4px solid {accent}", "border-radius": "8px"}),
+    )
+    map_area.append(_overlay(note, top=16, left=16))
 
     # --- Header ---------------------------------------------------------------------
     map_tab = pn.pane.HTML(
@@ -1881,7 +2088,7 @@ def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file
 
 
 @click.command(name="input_viewer")
-@click.argument("files", nargs=-1, type=click.Path(dir_okay=False, exists=True, readable=True))
+@click.argument("files", nargs=-1, type=click.Path(dir_okay=False))
 @click.option(
     "--input", "echo_file", default=None,
     type=click.Path(dir_okay=False, exists=True, readable=True),
@@ -1912,8 +2119,30 @@ def build_input_viewer(echo_file, channel_geo=None, node_geo=None, scenario_file
 def input_viewer(files, echo_file, compare, base_file, scenario_file, channel_geo, node_geo, port):
     """Interactive map of DSM2 channels and nodes; click a channel for its properties.
 
-    FILES is one hydro echo file to view, or two (base then scenario) to also get a Compare tab.
+    FILES starts with the kind of echo file: "hydro" or "qual".
+
+    hydro: one hydro echo file to view, or two (base then scenario) to also get a Compare tab, e.g.
+    dsm2ui input_viewer hydro hydro_echo.inp
+
+    qual: one qual (or GTM) echo file to view water quality, e.g. dsm2ui input_viewer qual qual_echo.inp. The channels
+    come from the tidefile named in the echo file, and its Node Concentration inputs are drawn on the map.
     """
+    kind = files[0].lower() if files else ""
+    if kind not in ("hydro", "qual"):
+        raise click.UsageError(
+            "Start with the kind of echo file: dsm2ui input_viewer hydro hydro_echo.inp "
+            "or dsm2ui input_viewer qual qual_echo.inp"
+        )
+    water_quality = kind == "qual"
+    files = files[1:]
+    missing = [f for f in files if not os.path.isfile(f)]
+    if missing:
+        raise click.BadParameter(f"File not found: {', '.join(missing)}", param_hint="FILES")
+    if water_quality:
+        if len(files) + bool(echo_file) != 1 or compare or base_file or scenario_file:
+            raise click.UsageError("Give one water quality echo file: dsm2ui input_viewer qual qual_echo.inp")
+        echo_file = files[0] if files else echo_file
+        files = ()
     if len(files) > 2:
         raise click.UsageError("Give one echo file, or two (base then scenario) to compare.")
     if len(files) == 2:
@@ -1928,7 +2157,7 @@ def input_viewer(files, echo_file, compare, base_file, scenario_file, channel_ge
         echo_file = base_file
     else:
         if not echo_file:
-            raise click.UsageError("Give an echo file: dsm2ui input_viewer A.inp (or two files to compare).")
+            raise click.UsageError("Give an echo file: dsm2ui input_viewer hydro A.inp (or two files to compare).")
     pn.extension(
         notifications=True,
         disconnect_notification="Connection to the server was lost (timed out or server stopped). "
@@ -1939,7 +2168,7 @@ def input_viewer(files, echo_file, compare, base_file, scenario_file, channel_ge
     if scenario_file:
         _load_echo(scenario_file)
     pn.serve(
-        lambda: build_input_viewer(echo_file, channel_geo, node_geo, scenario_file),
+        lambda: build_input_viewer(echo_file, channel_geo, node_geo, scenario_file, water_quality),
         port=port, title="DSM2 Input Viewer", show=True,
         websocket_max_message_size=200 * 1024 * 1024,  # full-resolution BC series can be tens of MB
         compress_response=True,  # gzip the ~6 MB of BokehJS / Panel scripts; matters over SSH or port forwarding

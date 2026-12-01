@@ -170,7 +170,7 @@ class BCPopup:
         row = self._rows[i]
         parts = [
             f"<span>Name: <b style='font-weight:500'>{html.escape(row['name'])}</b></span>",
-            f"<span>Type: <b style='font-weight:500'>{html.escape(row['kind'].title())}</b></span>",
+            f"<span>Type: <b style='font-weight:500'>{html.escape(row.get('type') or row['kind'].title())}</b></span>",
         ]
         if row.get("node") is not None:
             parts.append(f"<span>Node: <b style='color:#1a73e8;font-weight:500'>{row['node']}</b></span>")
@@ -258,7 +258,7 @@ class BCPopup:
             self._line_src.data = {"t": shown.index.values, "v": shown.values}
         self._line_r.visible = not bars
         self._bar_r.visible = bars
-        self._fig.yaxis.axis_label = f"{self._row['kind'].upper()} ({self._units})"
+        self._fig.yaxis.axis_label = f"{self._row['kind'].upper()} ({self._units})" if self._units else self._row["kind"].upper()
         self._plot_note.object = f"<div style='font-size:11px;color:#666'>{html.escape(note)}</div>" if note else ""
         if pd.isna(span[0]) or pd.isna(span[1]):
             self._view_full()

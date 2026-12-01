@@ -102,7 +102,8 @@ class _SmartUIGroup(_LazyGroup):
         # lazy-load them so unrelated commands (station-map, mann-disp, ...) start fast.
         "calib":   ("dsm2ui.calib.calib_cli", "calib",   "DSM2 calibration: run variations, optimize parameters, or create a config template."),
         "animate": ("dsm2ui.animate_cli",     "animate", "Animate DSM2 HDF5 tidefile data on a map."),
-        "input_viewer": ("dsm2ui.input_viewer", "input_viewer", "Map of DSM2 channels and nodes from a hydro echo file; click a channel for details."),
+        "input_viewer": ("dsm2ui.input_viewer", "input_viewer", "Map of DSM2 channels and nodes from a 'hydro' or 'qual' (water quality) echo file; click a channel for details."),
+        "input_view": ("dsm2ui.input_viewer", "input_viewer", "Alias of input_viewer.", True),
     },
 )
 @click.version_option(

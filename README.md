@@ -283,8 +283,9 @@ Georeferencing defaults to the bundled DSM2 v9.3 GeoJSONs (`dsm2ui/dsm2gis/`), s
 
 | Argument / Option | Type | Default | Description |
 |---|---|---|---|
-| `FILES...` | path (one or two) | *(required)* | One hydro echo `.inp` file to view, or two (**base** then **scenario**) to also get a **Compare** tab next to **Map** |
-| `--input FILE` | path | — | Same as giving one `FILE` |
+| `hydro FILES...` | keyword + path (one or two) | *(required)* | `hydro` followed by one hydro echo `.inp` file to view, or two (**base** then **scenario**) to also get a **Compare** tab next to **Map** |
+| `qual FILE` | keyword + path | — | `qual` followed by a qual or GTM echo file to view **water quality** (see below) |
+| `--input FILE` | path | — | Same as giving one `FILE` after the keyword |
 | `--base FILE` / `--scenario FILE` | path | — | Same as giving two `FILES`; the Map tab and the base layers of the Compare tab show the base file |
 | `--compare BOOL` | bool | `False` | Optional; two `FILES` or `--scenario` already switch on the Compare tab |
 | `--channel FILE` | path | bundled centerlines GeoJSON | Channel centerline GeoJSON (feature `id` = channel number) |
@@ -293,14 +294,16 @@ Georeferencing defaults to the bundled DSM2 v9.3 GeoJSONs (`dsm2ui/dsm2gis/`), s
 
 ```bash
 # Quickest start — uses the bundled GeoJSONs
-dsm2ui input_viewer output/hydro_echo_hist_fc_mss.inp
+dsm2ui input_viewer hydro output/hydro_echo_hist_fc_mss.inp
 
 # Custom geometry and a fixed port
-dsm2ui input_viewer output/hydro_echo.inp --channel my_channels.geojson --node my_nodes.geojson --port 5006
+dsm2ui input_viewer hydro output/hydro_echo.inp --channel my_channels.geojson --node my_nodes.geojson --port 5006
 
 # Compare a scenario against a base run (base first, then scenario)
-dsm2ui input_viewer output/hydro_echo_base.inp output/hydro_echo_scenario.inp
+dsm2ui input_viewer hydro output/hydro_echo_base.inp output/hydro_echo_scenario.inp
 ```
+
+**Water quality mode.** `dsm2ui input_viewer qual output/qual_ec_echo_hist_fc_mss.inp` (also `input_view`) views a qual or GTM echo file. Such files have no `CHANNEL`, `GATE`, `RESERVOIR` or `RESERVOIR_CONNECTION` tables, so these are read from `hydro/input/channel`, `gate`, `reservoir` and `reservoir_connection` of the tidefile named in the echo file's `TIDEFILE` table. The map shows channels, channel nodes, channel direction, hydraulic structures and reservoirs (icons with hover text only, no pop-up windows), output locations (`OUTPUT_CHANNEL`) and the `NODE_CONCENTRATION` nodes: **purple triangles** for boundary nodes and **small gray dots** (inside the channel node circles) for the others. A node is a water quality boundary node if it is in the tidefile's `hydro/input/boundary_flow` with sign 1, or in `hydro/input/boundary_stage` (which has no sign). A `NODE_CONCENTRATION` row is the boundary input when its `NAME` is the name of the hydro boundary at that node; any other row at the node is an "other" input, drawn as a gray dot (under the purple triangle where the node has both, so each layer can be switched off separately). Hovering a node lists its inputs and their `VARIABLE` (e.g. `ec`). Right-click a water quality node and choose **View water quality data** (or, at a node with both kinds such as node 330, **View water quality data (boundary)** or **(other)**) to open the time series of its node concentration inputs (read from the DSS `FILE` / `PATH`, or the constant value), with the same display modes and CSV export as the boundary-condition window. A note on the map says that water quality is being visualized. Compare is not available in this mode.
 
 If the connection to the server is lost (server stopped, network or tunnel dropped, idle proxy timeout), the page shows a red "Connection to the server was lost" notification; relaunch if needed and reload the page.
 
