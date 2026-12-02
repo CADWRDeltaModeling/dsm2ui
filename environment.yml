@@ -4,7 +4,7 @@ channels:
   - conda-forge
   - nodefaults
 dependencies:
-  - python<3.14
+  - python>=3.11,<3.14
   - numpy
   - pip
   # first our packages
@@ -33,9 +33,13 @@ dependencies:
   - hvplot
   - networkx
   # for ui
-  - panel
+  # dvue is installed by pip below and requires these versions.  Keep the
+  # floors here so conda installs satisfying builds and pip does not upgrade
+  # (and clobber) conda-managed packages.
+  - panel>=1.11.1
+  - panel-material-ui>=0.17.0
+  - bokeh>=3.10
   - param
-  - bokeh
   - colorcet
   # for different file formats
   - fastparquet
@@ -54,4 +58,5 @@ dependencies:
   - tqdm
   - pyyaml
   - ipykernel
-  - dvue
+  - pip:
+    - git+https://github.com/CADWRDeltaModeling/dvue.git#egg=dvue

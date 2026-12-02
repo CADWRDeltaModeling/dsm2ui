@@ -1584,6 +1584,7 @@ class FlowLayer:
             bar_ys.extend(ys_l)
             bar_colors.extend(c_l)
             bar_ch_ids.extend(ch_l)
+            n = len(ch_l)
             bar_node_ids.extend([bg.node] * n)
             bar_node_labels.extend([node_label] * n)
             bar_vals.extend(v_l)

@@ -1206,7 +1206,7 @@ class TestTransformFactories:
     def test_resample_transform_daily(self, reader_15min):
         from dsm2ui.animate import make_resample_transform
         from dvue.animator import StreamingTransformedSlicingReader
-        tr = StreamingTransformedSlicingReader(reader_15min, make_resample_transform("D"), sample_steps=2)
+        tr = StreamingTransformedSlicingReader(reader_15min, make_resample_transform("D"))
         # 96 × 15-min = 24 h = 1 day → 1 daily step
         assert len(tr.time_index) == 1
         assert tr.time_index.freq == pd.tseries.frequencies.to_offset("D")
@@ -1214,27 +1214,27 @@ class TestTransformFactories:
     def test_resample_transform_hourly(self, reader_15min):
         from dsm2ui.animate import make_resample_transform
         from dvue.animator import StreamingTransformedSlicingReader
-        tr = StreamingTransformedSlicingReader(reader_15min, make_resample_transform("h"), sample_steps=4)
+        tr = StreamingTransformedSlicingReader(reader_15min,         make_resample_transform("h"))
         assert len(tr.time_index) == 24
         assert tr.time_index.freq == pd.tseries.frequencies.to_offset("h")
 
     def test_moving_average_keeps_steps(self, reader_15min):
         from dsm2ui.animate import make_moving_average_transform
         from dvue.animator import StreamingTransformedSlicingReader
-        tr = StreamingTransformedSlicingReader(reader_15min, make_moving_average_transform("2h"), sample_steps=4)
+        tr = StreamingTransformedSlicingReader(reader_15min,         make_moving_average_transform("2h"))
         assert len(tr.time_index) == 96
 
     def test_moving_average_returns_finite_values(self, reader_15min):
         from dsm2ui.animate import make_moving_average_transform
         from dvue.animator import StreamingTransformedSlicingReader
-        tr = StreamingTransformedSlicingReader(reader_15min, make_moving_average_transform("2h"), sample_steps=4)
+        tr = StreamingTransformedSlicingReader(reader_15min,         make_moving_average_transform("2h"))
         s = tr.get_slice(tr.time_index[48])
         assert s.notna().all()
 
     def test_make_resample_with_buffered(self, reader_15min):
         from dsm2ui.animate import make_resample_transform
         from dvue.animator import StreamingTransformedSlicingReader, BufferedSlicingReader
-        tr = StreamingTransformedSlicingReader(reader_15min, make_resample_transform("h"), sample_steps=4)
+        tr = StreamingTransformedSlicingReader(reader_15min,         make_resample_transform("h"))
         buf = BufferedSlicingReader(tr, chunk_size=10)
         s = buf.get_slice(tr.time_index[0])
         assert isinstance(s, pd.Series)
@@ -1242,7 +1242,7 @@ class TestTransformFactories:
     def test_transform_vmin_vmax_in_raw_range(self, reader_15min):
         from dsm2ui.animate import make_resample_transform
         from dvue.animator import StreamingTransformedSlicingReader
-        tr = StreamingTransformedSlicingReader(reader_15min, make_resample_transform("h"), sample_steps=4)
+        tr = StreamingTransformedSlicingReader(reader_15min,         make_resample_transform("h"))
         assert tr.vmin >= reader_15min.vmin - 1e-6
         assert tr.vmax <= reader_15min.vmax + 1e-6
 
@@ -1314,7 +1314,7 @@ class TestConfigSaveLoad:
         mgr = _make_synthetic_manager()
         state = mgr.collect_state()
         for key in ("version", "mode", "files", "file_type", "variable",
-                    "transform", "colormap", "vmin", "vmax", "size",
+                    "colormap", "vmin", "vmax", "size",
                     "show_channels", "show_basemap", "contours", "diff", "x2"):
             assert key in state, f"missing key: {key!r}"
 
@@ -1347,11 +1347,6 @@ class TestConfigSaveLoad:
         mgr._contour_custom_input.value = "500, 1000, 2000"
         state = mgr.collect_state()
         assert state["contours"]["custom_levels"] == "500, 1000, 2000"
-
-    def test_collect_state_transform_none_by_default(self):
-        mgr = _make_synthetic_manager()
-        state = mgr.collect_state()
-        assert state["transform"] == "none"
 
     def test_save_writes_valid_yaml(self, tmp_path):
         import yaml
@@ -2382,21 +2377,11 @@ class TestSliderOutOfBoundsRegression:
         mgr._on_slider_change(self._event(200))
         assert mgr._time_slider.value == 0
 
-    def test_spurious_none_event_on_browser_connect_is_suppressed(self):
-        """Spurious 'none' event on first browser connect must NOT reset reader,
-        AND must restore the widget label to the initial transform name.
+    def test_none_transform_selection_applies_raw_reader(self):
+        """Selecting 'none' after init removes the transform and restores the raw reader.
 
-        When loading from config with initial_transform='Daily mean', Panel
-        fires _on_transform_change(event.new='none') once on browser connect
-        before the real widget value propagates.  Without the guard this was
-        reported as 'doing none transform on init'.
-
-        The guard must:
-        1. Suppress the reader reset (reader stays daily).
-        2. Restore _transform_select.value = initial_transform so the dropdown
-           shows the correct label (not 'none').  This triggers a recursive
-           _on_transform_change(initial_transform) which rebuilds the reader
-           and loads frame 0 — making data and label consistent.
+        dvue no longer suppresses a first 'none' event: the reader is rebuilt
+        on a background thread for whatever transform name the event carries.
         """
         import geopandas as gpd
         import panel as pn
@@ -2422,30 +2407,26 @@ class TestSliderOutOfBoundsRegression:
             initial_transform="Daily mean",
         )
 
-        # Simulate the spurious Panel "none" event on first browser connect
+        # dvue rebuilds the reader on a background thread; _apply() re-enables
+        # the selector last, so wait for both the new reader and that signal.
+        def _wait_for_steps(n, timeout=10.0):
+            import time
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if len(mgr._reader.time_index) == n and not mgr._transform_select.disabled:
+                    break
+                time.sleep(0.02)
+
+        # Starts on the daily transform
+        assert len(mgr._reader.time_index) == 10
+
         ev = MagicMock()
         ev.new = "none"
-        mgr._on_transform_change(ev)  # must be suppressed; widget restored
-
-        # After suppression the widget label must be restored to initial_transform
-        assert mgr._transform_select.value == "Daily mean", (
-            f"Widget label should be restored to 'Daily mean', got "
-            f"'{mgr._transform_select.value}'"
-        )
-        # The recursive call triggered by restoring the widget rebuilds the
-        # daily reader — verify slider options are still daily (10 steps, not 240).
-        assert len(mgr._reader.time_index) == 10, (
-            "Spurious 'none' event must not reset daily reader to hourly "
-            "(reader should remain 10-step daily)"
-        )
-
-        # After the first suppression, a GENUINE 'none' selection MUST apply
-        ev2 = MagicMock()
-        ev2.new = "none"
-        mgr._on_transform_change(ev2)  # second call — NOT suppressed
+        mgr._on_transform_change(ev)
+        _wait_for_steps(240)
         # Reader should now be the raw hourly reader (transform removed)
         assert len(mgr._reader.time_index) == 240, (
-            "Genuine 'none' transform selection after init must apply correctly"
+            "'none' transform selection must restore the raw hourly reader"
         )
 
 

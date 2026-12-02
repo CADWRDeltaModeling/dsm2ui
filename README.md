@@ -45,7 +45,7 @@ pip install -e .
 ## Dependencies
 
 - [`dvue`](https://github.com/CADWRDeltaModeling/dvue) – Data visualization UI framework
-- `panel`, `holoviews`, `geoviews`, `hvplot` – Interactive visualization
+- `panel>=1.11.1`, `panel-material-ui>=0.17.0`, `bokeh>=3.10`, `holoviews`, `geoviews`, `hvplot` – Interactive visualization (dvue renders its UI in a Panel Material UI `Page`; Python 3.11+)
 - `pyhecdss` – HEC-DSS file I/O
 - `vtools` – Time series utilities for California water resources
 - `pydsm` – Python interface to DSM2 tidefiles

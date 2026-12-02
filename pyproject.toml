@@ -13,7 +13,7 @@ name = "dsm2ui"
 dynamic = ["version"]
 description = "DSM2 User Interface and analysis tools"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.11"
 license = "MIT"
 authors = [
     {name = "Kijin Nam", email = "knam@water.ca.gov"},
@@ -24,13 +24,15 @@ classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Intended Audience :: Developers",
     "Natural Language :: English",
-    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
 ]
 dependencies = [
     "dvue @ git+https://github.com/CADWRDeltaModeling/dvue",
     "dms-datastore",
     "pydsm",
-    "panel",
+    "panel>=1.11.1",
+    "panel-material-ui>=0.17.0",
     "holoviews",
     "geoviews",
     "hvplot",
@@ -41,7 +43,7 @@ dependencies = [
     "scikit-learn",
     "matplotlib",
     "param",
-    "bokeh",
+    "bokeh>=3.10",
     "colorcet",
     "diskcache",
     "tqdm",
