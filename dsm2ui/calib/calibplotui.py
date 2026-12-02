@@ -347,6 +347,7 @@ class CalibPlotUIManager(DataUIManager):
             if v is not None
         }
         self._base_dir = base_dir
+        postpro_dsm2._apply_cache_dir(raw_config)
         self.config = _resolve_config(raw_config, base_dir, cli_overrides=cli_overrides)
         # Build catalog once — avoids re-reading location files on every get_data_catalog() call.
         self._dvue_catalog = self._build_dvue_catalog()

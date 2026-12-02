@@ -780,6 +780,9 @@ def postpro_plots(cluster, config_data, use_dask, skip_if_cached=False, n_worker
                     with ProcessPoolExecutor(
                         max_workers=n_workers,
                         initializer=_worker_init,
+                        # Recycle workers so memory growth (plot objects, browsers used for PNG export)
+                        # stays bounded over a long run.
+                        max_tasks_per_child=8,
                     ) as pool:
                         future_to_loc = {
                             pool.submit(
@@ -862,6 +865,20 @@ def check_config_data(config_data):
         exit(0)
 
 
+def _apply_cache_dir(config_data):
+    """Point the post-processing cache at ``options_dict.cache_dir`` (a local folder) if configured.
+
+    The cache is SQLite (diskcache); on a network share it is slow and unsafe with several
+    writers. Set through the environment so spawned worker processes inherit it. An already
+    set PYDSM_POSTPRO_CACHE_DIR takes precedence over the config.
+    """
+    cache_dir = ((config_data or {}).get("options_dict") or {}).get("cache_dir")
+    if cache_dir and not os.environ.get(postpro.CACHE_DIR_ENV_VAR):
+        os.environ[postpro.CACHE_DIR_ENV_VAR] = str(cache_dir)
+    if os.environ.get(postpro.CACHE_DIR_ENV_VAR):
+        logger.info("Post-processing cache folder: %s", os.environ[postpro.CACHE_DIR_ENV_VAR])
+
+
 def run_process(process_name, config_filename, use_dask, skip_if_cached=False, n_workers=1):
     """
     process_name (str): should be 'model', 'observed', 'plots', or 'bars'
@@ -897,6 +914,7 @@ def run_process(process_name, config_filename, use_dask, skip_if_cached=False, n
             config_data[section] = {str(k): v for k, v in config_data[section].items()}
     # check data in json or yaml file
     check_config_data(config_data)
+    _apply_cache_dir(config_data)
 
     # Substitute null location file entries with bundled defaults so that
     # 'calib postpro run' behaves the same as 'calib ui plot' when no custom
